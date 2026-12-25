@@ -1,0 +1,1336 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Жим лёжа 140 кг</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0b0d1a;
+  }
+  canvas {
+    display: block;
+    image-rendering: pixelated;
+  }
+  #scene, #hud {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+  }
+  #scene {
+    cursor: grab;
+    touch-action: none;
+  }
+  #scene:active {
+    cursor: grabbing;
+  }
+  #hud {
+    pointer-events: none;
+  }
+  #sound {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    padding: 10px;
+    border: 4px solid #6b7a99;
+    border-radius: 0;
+    background: #1a1c2c;
+    cursor: pointer;
+  }
+  #sound:hover, #sound[aria-pressed="true"] {
+    border-color: #f5c518;
+  }
+  #sound:focus-visible {
+    outline: 4px solid #e6edf5;
+    outline-offset: 2px;
+  }
+  #sound canvas {
+    width: 46px;
+    height: 14px;
+  }
+  #error {
+    position: fixed;
+    inset: 0;
+    display: none;
+    place-items: center;
+    color: #e6edf5;
+    font: 20px monospace;
+  }
+</style>
+</head>
+<body>
+<canvas id="scene" role="img" aria-label="Два мужика по очереди жмут лёжа штангу 140 кг"></canvas>
+<canvas id="hud" aria-hidden="true"></canvas>
+<button id="sound" type="button" aria-label="Звук" aria-pressed="false"><canvas width="23" height="7"></canvas></button>
+<div id="error">Браузер не поддерживает WebGL</div>
+
+<script>
+const PALETTE = [
+  '0b0d1a', '1a1c2c', '29304a', '3f4a6b', '6b7a99', 'a3b1c6', 'e6edf5',
+  '7d3f33', 'b5684a', 'd9925f', 'f2b888', 'ffd9b0', 'd9604f',
+  '2e1a14', '4a2a1a', '6b3e22', '8f5a30',
+  'a87c2c', 'c4a552', 'dcb64c', 'eace74', 'fbe38e',
+  '5e1224', 'a3202e', 'e04040',
+  '1c3a78', '2f62c0', '58a0f0',
+  'a8487c', 'd968a3', 'ff8cc6',
+  '36401f', '4d5a2c', '6b7a3c',
+  '3a1f4d', '6a3070', 'ff7a3c', 'ffb04a',
+  '14532d', '2a9d4a',
+  'f5c518', '1d3f4a', '2b5f68', '3d7f84'
+];
+
+const FONT = {
+  '0': '0E11131519110E', '1': '040C040404040E', '2': '0E11010608101F', '3': '1F02040201110E',
+  '4': '02060A121F0202', '5': '1F101E0101110E', '6': '0608101E11110E', '7': '1F010204080808',
+  '8': '0E11110E11110E', 'А': '0E11111F111111', 'Б': '1F10101E11111E', 'В': '1E11111E11111E',
+  'Г': '1F101010101010', 'Д': '060A0A0A0A1F11', 'Е': '1F10101E10101F', 'Ё': '0A001F101E101F',
+  'Ж': '15150E040E1515', 'З': '0E11010601110E', 'И': '11111315191111', 'Й': '0A041113151911',
+  'К': '11121418141211', 'Л': '07090909090911', 'М': '111B1515111111', 'Н': '1111111F111111',
+  'О': '0E11111111110E', 'П': '1F111111111111', 'Р': '1E11111E101010', 'Т': '1F040404040404',
+  'У': '1111110F01110E', 'Ч': '1111110F010101', 'Ш': '1515151515151F', '.': '00000000000C0C',
+  'Ы': '11111119151519', '-': '0000000E000000', ',': '00000000060408', 'Ц': '12121212121F01', '/': '01010204081010', '!': '04040404040004', ' ': '00000000000000'
+};
+
+const sceneCanvas = document.getElementById('scene');
+const hudCanvas = document.getElementById('hud');
+const soundButton = document.getElementById('sound');
+const hud = hudCanvas.getContext('2d');
+const gl = sceneCanvas.getContext('webgl', { antialias: false });
+const calmMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const rgb = hex => [0, 2, 4].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const mix = (a, b, k) => a + (b - a) * k;
+const ease = k => k * k * (3 - 2 * k);
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = a => mul(a, 1 / (Math.hypot(...a) || 1));
+const mixVec = (a, b, k) => a.map((v, i) => mix(v, b[i], k));
+
+const C = {
+  black: rgb('1a1c2c'), dark: rgb('29304a'), steel: rgb('6b7a99'), light: rgb('a3b1c6'), white: rgb('e6edf5'),
+  red: rgb('e04040'), green: rgb('2a9d4a'), yellow: rgb('f5c518'), blue: rgb('2f62c0'),
+  wall: rgb('2b5f68'), wallDark: rgb('1d3f4a'), strain: rgb('d9604f'), eye: rgb('0b0d1a')
+};
+
+const VERTEX = `
+attribute vec3 aPos;
+attribute vec3 aNormal;
+uniform mat4 uView;
+uniform mat4 uModel;
+uniform float uShadow;
+uniform vec2 uSun;
+varying float vLight;
+void main() {
+  vec4 p = uModel * vec4(aPos, 1.0);
+  vec3 n = normalize(mat3(uModel) * aNormal);
+  vLight = 0.79 + 0.2 * n.y + 0.09 * n.z + 0.06 * n.x;
+  if (uShadow > 0.5) {
+    p.xz -= p.y * uSun;
+    p.y = 0.008;
+  }
+  gl_Position = uView * p;
+}`;
+
+const FRAGMENT = `
+precision highp float;
+uniform vec3 uColor;
+uniform float uShadow;
+uniform float uFlat;
+uniform vec3 uTint;
+uniform vec3 uPalette[${PALETTE.length}];
+varying float vLight;
+float bayer2(vec2 a) {
+  a = floor(a);
+  return fract(a.x / 2.0 + a.y * a.y * 0.75);
+}
+float bayer4(vec2 a) {
+  return bayer2(0.5 * a) * 0.25 + bayer2(a);
+}
+void main() {
+  if (uShadow > 0.5) {
+    if (mod(floor(gl_FragCoord.x) + floor(gl_FragCoord.y), 2.0) > 0.5) discard;
+    gl_FragColor = vec4(uPalette[0], 1.0);
+    return;
+  }
+  vec3 c = uColor * mix(uTint * vLight, vec3(1.0), uFlat) + (bayer4(gl_FragCoord.xy) - 0.47) * 0.06;
+  vec3 best = uPalette[0];
+  float bestDistance = 100.0;
+  for (int i = 0; i < ${PALETTE.length}; i++) {
+    vec3 d = (c - uPalette[i]) * vec3(0.9, 1.2, 0.8);
+    float distance2 = dot(d, d);
+    if (distance2 < bestDistance) {
+      bestDistance = distance2;
+      best = uPalette[i];
+    }
+  }
+  gl_FragColor = vec4(best, 1.0);
+}`;
+
+const uniforms = {};
+
+function initGL() {
+  const program = gl.createProgram();
+  for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]]) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  const data = [];
+  for (let axis = 0; axis < 3; axis++) {
+    for (const side of [-1, 1]) {
+      const n = [0, 0, 0];
+      n[axis] = side;
+      for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) {
+        const p = [0, 0, 0];
+        p[axis] = side;
+        p[(axis + 1) % 3] = u;
+        p[(axis + 2) % 3] = v;
+        data.push(...p, ...n);
+      }
+    }
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+  ['aPos', 'aNormal'].forEach((name, i) => {
+    const location = gl.getAttribLocation(program, name);
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribPointer(location, 3, gl.FLOAT, false, 24, i * 12);
+  });
+  for (const name of ['uView', 'uModel', 'uColor', 'uShadow', 'uPalette', 'uSun', 'uFlat', 'uTint']) {
+    uniforms[name] = gl.getUniformLocation(program, name);
+  }
+  gl.uniform3fv(uniforms.uPalette, new Float32Array(PALETTE.flatMap(rgb)));
+  gl.enable(gl.DEPTH_TEST);
+  gl.clearColor(...rgb(PALETTE[0]), 1);
+}
+
+const WORLD = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1], o: [0, 0, 0] };
+let target = [];
+
+const toWorld = (f, p) => add(f.o, add(mul(f.x, p[0]), add(mul(f.y, p[1]), mul(f.z, p[2]))));
+
+function box(frame, center, half, color, shadow = true, flat = false) {
+  const o = toWorld(frame, center);
+  const x = mul(frame.x, half[0]);
+  const y = mul(frame.y, half[1]);
+  const z = mul(frame.z, half[2]);
+  target.push({ m: new Float32Array([...x, 0, ...y, 0, ...z, 0, ...o, 1]), color, shadow, flat });
+}
+
+function limb(a, b, width, depth, color, hint = [0, 0, 1], extend = 0) {
+  const y = norm(sub(b, a));
+  let x = cross(y, hint);
+  if (Math.hypot(...x) < 0.05) x = cross(y, [1, 0, 0]);
+  x = norm(x);
+  const frame = { x, y, z: cross(x, y), o: mixVec(a, b, 0.5) };
+  box(frame, [0, 0, 0], [width, Math.hypot(...sub(b, a)) / 2 + extend, depth], color);
+}
+
+function joint(a, b, l1, l2, pole) {
+  const delta = sub(b, a);
+  const direction = norm(delta);
+  const d = clamp(Math.hypot(...delta), Math.abs(l1 - l2) + 0.001, l1 + l2 - 0.0001);
+  const along = (l1 * l1 - l2 * l2 + d * d) / (2 * d);
+  const out = Math.sqrt(Math.max(0, l1 * l1 - along * along));
+  const side = norm(sub(pole, mul(direction, dot(pole, direction))));
+  return add(a, add(mul(direction, along), mul(side, out)));
+}
+
+function disc(x, y, z, radius, thickness, color, frame = WORLD) {
+  for (const [h, w] of [[1, 0.42], [0.86, 0.72], [0.72, 0.86], [0.42, 1]]) {
+    box(frame, [x, y, z], [thickness, radius * h, radius * w], color);
+  }
+}
+
+const RACK = { y: 1.02, z: -0.42 };
+const SHOULDER_Z = -0.3;
+const LIE_Y = 0.54;
+const BENCH_STAND = [0, 0.74];
+
+const lifters = [
+  {
+    s: 1, bulk: 1, longHair: true, shorts: true, grip: 0.38, home: [-1.75, -0.1],
+    skin: rgb('f2b888'), hair: rgb('6b3e22'), hairDark: rgb('4a2a1a'),
+    shirt: rgb('1a1c2c'), pants: rgb('ff8cc6'), shoes: rgb('e6edf5'), sleeves: false
+  },
+  {
+    s: 1.7 / 1.8, bulk: 1.08, longHair: false, shorts: true, knife: true, grip: 0.36, home: [1.75, -0.1],
+    skin: rgb('ffd9b0'), hair: rgb('fbe38e'), hairDark: rgb('dcb64c'),
+    shirt: rgb('2a9d4a'), pants: rgb('1a1c2c'), shoes: rgb('e04040'), sleeves: true
+  }
+];
+
+const watcher = {
+  s: 1.87 / 1.8, bulk: 1, longHair: true, tied: true, shorts: false, cargo: true, home: [0.95, -1.85],
+  skin: rgb('f2b888'), hair: rgb('4a2a1a'), hairDark: rgb('2e1a14'),
+  shirt: rgb('e6edf5'), pants: rgb('6b7a3c'), shoes: rgb('2e1a14'), sleeves: true
+};
+
+const runner = {
+  s: 1.69 / 1.8, bulk: 0.84, longHair: false, bob: true, glasses: true, loose: true, shorts: true, shortsLength: 0.5,
+  skin: rgb('ffd9b0'), hair: rgb('2e1a14'), hairDark: rgb('2e1a14'),
+  shirt: rgb('f5c518'), pants: rgb('1a1c2c'), shoes: rgb('ff7a3c'), sleeves: false
+};
+
+const CHATTER_PERIOD = 5.6;
+const CHATTER = [
+  { from: 0, to: 0.75, phrase: 'ЦЫК!' },
+  { from: 1, to: 1.75, phrase: 'ЦЫК!' },
+  { from: 2.1, to: 5, phrase: 'ОЙ-ОЙ-ОЙ,\nПРОДОЛЖАЙТЕ' }
+];
+
+const FAIL_CHANCE = 0.3;
+const REP_TIMES = [2.1, 2.2, 2.4, 2.8, 3.8];
+
+function yawOffset(yaw, p) {
+  const c = Math.cos(yaw);
+  const s = Math.sin(yaw);
+  return [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c];
+}
+
+function standPose(c, x, z, yaw, stride = 0, amount = 0) {
+  const s = c.s;
+  const pose = { p: [x, (0.915 - 0.035 * amount) * s, z], yaw, lie: 0, grip: 0, strain: 0, sway: stride * amount, hands: [], feet: [] };
+  [-1, 1].forEach((side, i) => {
+    const swing = Math.sin(stride + i * Math.PI) * amount;
+    const lift = Math.max(0, Math.cos(stride + i * Math.PI)) * amount;
+    pose.feet[i] = add([x, 0, z], yawOffset(yaw, [side * 0.11 * s, 0.07 * s + lift * 0.1, swing * 0.24 * s]));
+    pose.hands[i] = add([x, 0, z], yawOffset(yaw, [side * 0.27 * s, 0.9 * s, 0.05 - swing * 0.2 * s]));
+  });
+  return pose;
+}
+
+function sitPose(c) {
+  const pose = standPose(c, 0, 0.38, 0);
+  pose.p[1] = LIE_Y;
+  pose.feet = [-1, 1].map(side => [side * 0.29, 0.07 * c.s, 0.76]);
+  pose.hands = [-1, 1].map(side => [side * 0.24, 0.66, 0.66]);
+  return pose;
+}
+
+function liePose(c) {
+  const pose = sitPose(c);
+  pose.p[2] = SHOULDER_Z + 0.52 * c.s;
+  pose.lie = 1;
+  pose.hands = [-1, 1].map(side => [side * 0.13, 0.7, 0.02]);
+  return pose;
+}
+
+function gripPose(c, bar, strain = 0) {
+  const pose = liePose(c);
+  pose.grip = 1;
+  pose.strain = strain;
+  pose.hands = [-1, 1].map(side => [side * c.grip, bar.y, bar.z]);
+  return pose;
+}
+
+function mixPose(a, b, k) {
+  const turn = Math.atan2(Math.sin(b.yaw - a.yaw), Math.cos(b.yaw - a.yaw));
+  return {
+    p: mixVec(a.p, b.p, k),
+    yaw: a.yaw + turn * k,
+    lie: mix(a.lie, b.lie, k),
+    grip: mix(a.grip, b.grip, k),
+    strain: mix(a.strain, b.strain, k),
+    sway: 0,
+    hands: a.hands.map((h, i) => mixVec(h, b.hands[i], k)),
+    feet: a.feet.map((f, i) => mixVec(f, b.feet[i], k))
+  };
+}
+
+function walkPose(c, points, k) {
+  const lengths = points.slice(1).map((p, i) => Math.hypot(p[0] - points[i][0], p[1] - points[i][1]));
+  const total = lengths.reduce((a, b) => a + b, 0);
+  const at = distance => {
+    let d = clamp(distance, 0, total);
+    let i = 0;
+    while (i < lengths.length - 1 && d > lengths[i]) d -= lengths[i++];
+    return points[i].map((v, axis) => mix(v, points[i + 1][axis], d / lengths[i]));
+  };
+  const position = at(k * total);
+  const before = at(k * total - 0.2);
+  const after = at(k * total + 0.2);
+  const amount = Math.min(1, k * 6, (1 - k) * 6);
+  const yaw = Math.atan2(after[0] - before[0], after[1] - before[1]);
+  return standPose(c, position[0], position[1], yaw, k * total * Math.PI / 0.6, amount);
+}
+
+function idlePose(c, time, cheer) {
+  const pose = standPose(c, c.home[0], c.home[1], Math.atan2(-c.home[0], -0.2));
+  pose.p[1] += Math.sin(time * 2.4) * 0.006 - 0.008;
+  const pump = Math.abs(Math.sin(time * 7)) * 0.16;
+  pose.hands = pose.hands.map((hand, i) => {
+    const side = i ? 1 : -1;
+    const up = add([c.home[0], 0, c.home[1]], yawOffset(pose.yaw, [side * 0.36 * c.s, (1.74 + pump) * c.s, 0.12]));
+    return mixVec(hand, up, cheer);
+  });
+  return pose;
+}
+
+function chatterAt(time) {
+  const t = time % CHATTER_PERIOD;
+  return CHATTER.find(line => t >= line.from && t < line.to) || null;
+}
+
+function chatterMotion(time) {
+  const t = time % CHATTER_PERIOD;
+  const shaking = ease(clamp((t - 2) * 4, 0, 1)) * ease(clamp((5 - t) * 3, 0, 1));
+  const headTurn = Math.sin(t * 6.5) * 0.4 * shaking;
+  return { headTurn, sway: headTurn * 3, talk: chatterAt(time) !== null && Math.sin(t * 17) > -0.2 };
+}
+
+function runPose(c, x, z, time) {
+  const s = c.s;
+  const stride = time * 9.5;
+  const pose = standPose(c, x, z, Math.PI);
+  pose.p[1] = (0.87 + Math.abs(Math.sin(stride)) * 0.05) * s;
+  pose.lie = -0.09;
+  pose.lookAhead = true;
+  pose.sway = stride;
+  [-1, 1].forEach((side, i) => {
+    const phase = stride + i * Math.PI;
+    const swing = Math.sin(phase);
+    const recover = Math.max(0, Math.cos(phase));
+    pose.feet[i] = add([x, 0, z], yawOffset(Math.PI, [side * 0.07 * s, (0.08 + recover * 0.36) * s, (swing * 0.38 - recover * 0.16) * s]));
+    pose.hands[i] = add([x, 0, z], yawOffset(Math.PI, [side * 0.17 * s, (1.13 - swing * 0.09) * s, (0.24 - swing * 0.2) * s]));
+  });
+  return pose;
+}
+
+function watcherPose(time) {
+  const c = watcher;
+  const yaw = -0.95;
+  const pose = standPose(c, c.home[0], c.home[1], yaw);
+  pose.p[1] += Math.sin(time * 2) * 0.006 - 0.008;
+  pose.grip = 0.75;
+  pose.hands = [-1, 1].map(side => add([c.home[0], 0, c.home[1]],
+    yawOffset(yaw, [-side * 0.09 * c.s, (1.2 + side * 0.035) * c.s, (0.2 + side * 0.025) * c.s])));
+  return Object.assign(pose, chatterMotion(time));
+}
+
+function helpPose(c, bar, lean) {
+  const pose = standPose(c, 0, -0.86, 0);
+  pose.lie = -lean;
+  pose.p[1] -= 0.015;
+  pose.hands = [-1, 1].map(side => [side * 0.22, bar.y, bar.z]);
+  return pose;
+}
+
+function buildRescue(c, friend, lock, chest, blendBar) {
+  const reps = REP_TIMES.length - 1;
+  const route = [friend.home, [Math.sign(friend.home[0]) * 1.42, -1.05], [0, -0.86]];
+  const back = [...route].reverse();
+  const waiting = idlePose(friend, 0, 0);
+  const behind = standPose(friend, 0, -0.86, 0);
+  const pinned = (k, duration) => {
+    const time = k * duration;
+    const bar = { y: chest.y + Math.abs(Math.sin(time * 9)) * 0.012, z: chest.z };
+    const pose = gripPose(c, bar, 1);
+    pose.feet.forEach((foot, i) => {
+      foot[1] += Math.max(0, Math.sin(time * 13 + i * Math.PI)) * 0.13;
+    });
+    return { pose, bar, load: 1, reps, touched: true, pinned: true };
+  };
+  return [
+    [2.9, k => {
+      const down = ease(clamp(k / 0.28, 0, 1));
+      const effort = Math.sin(Math.PI * clamp((k - 0.34) / 0.56, 0, 1));
+      const bar = blendBar(lock, chest, down - effort * 0.4);
+      bar.y += Math.sin(k * 150) * 0.005 * effort;
+      return {
+        pose: gripPose(c, bar, clamp(0.4 + effort + k * 0.4, 0, 1)), bar, load: 1,
+        reps, touched: k > 0.28, pushing: k < 0.7
+      };
+    }],
+    [2.4, k => ({ ...pinned(k, 2.4), shout: k < 0.6, helper: mixPose(waiting, walkPose(friend, route, k), ease(clamp(k * 8, 0, 1))) })],
+    [0.7, k => {
+      const state = pinned(k, 0.7);
+      state.helper = mixPose(walkPose(friend, route, 1), helpPose(friend, state.bar, 0.62), ease(k));
+      return state;
+    }],
+    [1.9, k => {
+      const bar = { y: mix(chest.y, RACK.y, ease(clamp(k / 0.8, 0, 1))), z: mix(chest.z, RACK.z, ease(k)) };
+      return { pose: gripPose(c, bar, 1 - k * 0.5), bar, load: 1 - k, reps, touched: true, helper: helpPose(friend, bar, mix(0.62, 0.2, ease(k))) };
+    }],
+    [0.6, k => ({
+      pose: mixPose(gripPose(c, RACK, 0.5), liePose(c), ease(k)), bar: RACK, reps,
+      helper: mixPose(helpPose(friend, RACK, 0.2), behind, ease(k))
+    })],
+    [2.6, k => ({
+      pose: mixPose(liePose(c), sitPose(c), ease(clamp((k - 0.5) * 2, 0, 1))), bar: RACK, reps,
+      helper: mixPose(behind, walkPose(friend, back, k), ease(clamp(k * 6, 0, 1)))
+    })],
+    [0.8, k => ({
+      pose: mixPose(sitPose(c), standPose(c, BENCH_STAND[0], BENCH_STAND[1], 0), ease(k)), bar: RACK, reps,
+      helper: mixPose(walkPose(friend, back, 1), waiting, ease(k))
+    })]
+  ];
+}
+
+function buildTurn(c, friend, fails) {
+  const arm = 0.578 * c.s;
+  const reach = Math.sqrt(arm * arm - (c.grip - 0.2 * c.s * c.bulk) ** 2);
+  const lock = { y: LIE_Y + reach - 0.012, z: SHOULDER_Z };
+  const chest = { y: LIE_Y + 0.145, z: SHOULDER_Z + 0.13 };
+  const blendBar = (a, b, k) => ({ y: mix(a.y, b.y, k), z: mix(a.z, b.z, k) });
+  const outYaw = Math.atan2(BENCH_STAND[0] - c.home[0], BENCH_STAND[1] - c.home[1]);
+  const idle = idlePose(c, 0, 0);
+  const atBench = yaw => standPose(c, BENCH_STAND[0], BENCH_STAND[1], yaw);
+  const atHome = yaw => standPose(c, c.home[0], c.home[1], yaw);
+  const pose = (a, b) => k => ({ pose: mixPose(a, b, ease(k)), bar: RACK });
+  const steps = [
+    [0.4, pose(idle, atHome(outYaw))],
+    [2.1, k => ({ pose: walkPose(c, [c.home, BENCH_STAND], k), bar: RACK })],
+    [0.5, pose(atBench(outYaw), atBench(0))],
+    [0.8, pose(atBench(0), sitPose(c))],
+    [1, pose(sitPose(c), liePose(c))],
+    [0.7, pose(liePose(c), gripPose(c, RACK))],
+    [0.9, k => {
+      const bar = blendBar(RACK, lock, ease(k));
+      return { pose: gripPose(c, bar, 0.2 * k), bar, load: k };
+    }]
+  ];
+  REP_TIMES.forEach((duration, index) => {
+    if (fails && index === REP_TIMES.length - 1) return;
+    steps.push([duration, k => {
+      const down = ease(clamp(k / 0.36, 0, 1));
+      const press = clamp((k - 0.42) / 0.48, 0, 1);
+      const grind = index / (REP_TIMES.length - 1);
+      const up = ease(press) - grind * 0.11 * Math.sin(press * Math.PI * 2) * Math.sin(press * Math.PI);
+      const depth = clamp(down - up, 0, 1);
+      const bar = blendBar(lock, chest, depth);
+      const effort = Math.sin(press * Math.PI);
+      const shake = effort * grind * 0.006;
+      bar.y += Math.sin(k * duration * 48) * shake - shake;
+      return {
+        pose: gripPose(c, bar, clamp(0.15 + grind * 0.4 + effort * 0.5, 0, 1)), bar, load: 1,
+        reps: index + (k > 0.9 ? 1 : 0), touched: k > 0.36, pushing: index >= 3
+      };
+    }]);
+  });
+  const done = { reps: REP_TIMES.length - (fails ? 1 : 0), touched: false };
+  const finish = (a, b) => k => ({ pose: mixPose(a, b, ease(k)), bar: RACK, ...done });
+  if (fails) steps.push(...buildRescue(c, friend, lock, chest, blendBar));
+  else steps.push(
+    [0.9, k => {
+      const bar = blendBar(lock, RACK, ease(k));
+      return { pose: gripPose(c, bar, 0.5 * (1 - k)), bar, load: 1 - k, ...done };
+    }],
+    [0.6, finish(gripPose(c, RACK), liePose(c))],
+    [1, finish(liePose(c), sitPose(c))],
+    [0.8, finish(sitPose(c), atBench(0))]
+  );
+  steps.push(
+    [0.6, finish(atBench(0), atBench(outYaw + Math.PI))],
+    [2.1, k => ({ pose: walkPose(c, [BENCH_STAND, c.home], k), bar: RACK, ...done })],
+    [0.6, finish(atHome(outYaw + Math.PI), idle)]
+  );
+  return { steps, duration: steps.reduce((sum, step) => sum + step[0], 0) };
+}
+
+const FINALE = 16;
+const CUT = 6;
+
+function createShow() {
+  const victim = Math.random() < FAIL_CHANCE ? Math.floor(Math.random() * 2) : -1;
+  const turns = lifters.map((lifter, i) => buildTurn(lifter, lifters[1 - i], i === victim));
+  const gym = turns[0].duration + turns[1].duration;
+  return { turns, gym, duration: gym + FINALE };
+}
+
+function stateAt(show, time) {
+  let t = time;
+  const active = t < show.turns[0].duration ? 0 : 1;
+  if (active) t -= show.turns[0].duration;
+  const { steps } = show.turns[active];
+  let index = 0;
+  while (index < steps.length - 1 && t >= steps[index][0]) t -= steps[index++][0];
+  const state = steps[index][1](clamp(t / steps[index][0], 0, 1));
+  return { reps: 0, load: 0, touched: false, pushing: false, pinned: false, helper: null, ...state, active };
+}
+
+function drawPerson(c, pose, time) {
+  const s = c.s;
+  const w = s * c.bulk;
+  const angle = pose.lie * Math.PI / 2;
+  const lying = Math.max(0, pose.lie);
+  const wind = pose.wind || 0;
+  const forward = [Math.sin(pose.yaw), 0, Math.cos(pose.yaw)];
+  const right = [Math.cos(pose.yaw), 0, -Math.sin(pose.yaw)];
+  const up = [0, 1, 0];
+  const body = {
+    x: right,
+    y: sub(mul(up, Math.cos(angle)), mul(forward, Math.sin(angle))),
+    z: add(mul(forward, Math.cos(angle)), mul(up, Math.sin(angle))),
+    o: pose.p
+  };
+  const skin = mixVec(c.skin, C.strain, pose.strain * 0.6);
+
+  box(body, [0, 0.03 * s, 0], [0.155 * w, 0.09 * s, 0.1 * w], c.pants);
+  box(body, [0, 0.19 * s, 0], [0.15 * w, 0.1 * s, 0.092 * w], c.shirt);
+  box(body, [0, 0.4 * s, 0], [0.18 * w, 0.14 * s, 0.108 * w], c.shirt);
+  box(body, [0, 0.58 * s, 0], [0.055 * w, 0.06 * s, 0.055 * w], skin);
+  if (c.loose) {
+    box(body, [0, 0.13 * s, 0], [0.178 * w, 0.075 * s, 0.125 * w], c.shirt);
+    box(body, [0, 0.25 * s, 0], [0.17 * w, 0.07 * s, 0.116 * w], c.shirt);
+  }
+  if (!c.sleeves) box(body, [0, 0.51 * s, 0.07 * w], [0.07 * w, 0.034 * s, 0.042 * w], skin);
+
+  [-1, 1].forEach((side, i) => {
+    const hip = toWorld(body, [side * 0.09 * w, 0, 0]);
+    const ankle = pose.feet[i];
+    const kneePole = add(forward, add(mul(right, side * 0.25), [0, lying * 0.4, 0]));
+    const knee = joint(hip, ankle, 0.43 * s, 0.43 * s, kneePole);
+    limb(hip, knee, 0.07 * w, 0.075 * w, c.shorts ? skin : c.pants, forward, 0.02);
+    limb(knee, ankle, 0.054 * w, 0.058 * w, c.shorts ? skin : c.pants, forward, 0.02);
+    if (c.shorts) {
+      limb(hip, mixVec(hip, knee, c.shortsLength || 0.78), 0.084 * w, 0.09 * w, c.pants, forward, 0.02);
+      limb(mixVec(knee, ankle, 0.8), ankle, 0.058 * w, 0.062 * w, C.white, forward);
+    }
+    if (c.cargo) {
+      const outward = mul(right, side * 0.066 * w);
+      const pocket = (from, to, depth, color, push) => limb(
+        add(mixVec(hip, knee, from), mul(outward, push)), add(mixVec(hip, knee, to), mul(outward, push)),
+        0.026 * w, depth * w, color, forward);
+      pocket(0.42, 0.88, 0.062, rgb('4d5a2c'), 1);
+      pocket(0.42, 0.54, 0.066, rgb('36401f'), 1.1);
+      limb(mixVec(knee, ankle, 0.68), ankle, 0.062 * w, 0.066 * w, c.shoes, forward, 0.01);
+    }
+    if (c.knife && side > 0) {
+      const outward = mul(right, side * 0.088 * w);
+      const thigh = (from, to, width, depth, color, push) => limb(
+        add(mixVec(hip, knee, from), mul(outward, push)), add(mixVec(hip, knee, to), mul(outward, push)),
+        width, depth, color, forward);
+      thigh(0.12, 0.17, 0.012, 0.06, C.steel, 0.95);
+      thigh(-0.03, 0.13, 0.014, 0.022, rgb('8f5a30'), 1);
+      thigh(0.08, 0.3, 0.008, 0.01, C.white, 1.14);
+    }
+    const foot = { x: right, y: up, z: forward, o: ankle };
+    box(foot, [0, -0.015 * s, 0.05 * s], [0.052 * w, 0.045 * s, 0.13 * s], c.shoes);
+    box(foot, [0, -0.057 * s, 0.05 * s], [0.055 * w, 0.013 * s, 0.135 * s], C.black);
+
+    const shoulder = toWorld(body, [side * 0.2 * w, 0.49 * s, 0]);
+    const hand = pose.hands[i];
+    const relaxed = add(mul(forward, -1), mul(right, side * 0.35));
+    const pressing = add(add(mul(right, side), mul(forward, 0.35)), [0, -0.55, 0]);
+    const elbow = joint(shoulder, hand, 0.3 * s, 0.28 * s, mixVec(relaxed, pressing, pose.grip));
+    limb(shoulder, elbow, 0.056 * w, 0.06 * w, skin, body.z, 0.03);
+    limb(shoulder, mixVec(shoulder, elbow, c.sleeves ? 0.6 : 0.12), 0.066 * w, 0.071 * w, c.sleeves ? c.shirt : skin, body.z, 0.045);
+    limb(elbow, hand, 0.044 * w, 0.047 * w, skin, body.z, 0.015);
+    box({ x: body.x, y: body.y, z: body.z, o: hand }, [0, 0, 0], [0.047 * s, 0.047 * s, 0.047 * s], skin);
+  });
+
+  const tilt = pose.lookAhead ? angle * 0.15 : angle;
+  const head = {
+    x: right,
+    y: sub(mul(up, Math.cos(tilt)), mul(forward, Math.sin(tilt))),
+    z: add(mul(forward, Math.cos(tilt)), mul(up, Math.sin(tilt))),
+    o: toWorld(body, [0, 0.755 * s, 0])
+  };
+  if (pose.headTurn) {
+    const c1 = Math.cos(pose.headTurn);
+    const s1 = Math.sin(pose.headTurn);
+    [head.x, head.z] = [sub(mul(head.x, c1), mul(head.z, s1)), add(mul(head.z, c1), mul(head.x, s1))];
+  }
+  const part = (p, h, color) => box(head, mul(p, s), mul(h, s), color);
+  part([0, 0, 0], [0.095, 0.125, 0.105], skin);
+  part([0, -0.02, 0.115], [0.016, 0.026, 0.016], skin);
+  const squint = pose.strain > 0.5 ? 0.006 : 0.015;
+  for (const side of [-1, 1]) {
+    part([side * 0.042, 0.022, 0.105], [0.022, squint, 0.004], C.white);
+    part([side * 0.038, 0.022, 0.108], [0.011, squint, 0.004], C.eye);
+    part([side * 0.042, 0.052 - pose.strain * 0.01, 0.107], [0.026, 0.008, 0.005], c.hairDark);
+  }
+  if (c.glasses) {
+    part([0, 0.024, 0.112], [0.088, 0.024, 0.008], C.eye);
+    part([0, 0.05, 0.112], [0.092, 0.006, 0.01], C.red);
+    for (const side of [-1, 1]) part([side * 0.1, 0.034, 0.05], [0.008, 0.01, 0.066], C.red);
+  }
+  if (pose.strain > 0.5) part([0, -0.07, 0.105], [0.036, 0.018, 0.004], C.white);
+  else if (pose.talk) part([0, -0.072, 0.105], [0.026, 0.02, 0.004], rgb('5e1224'));
+  else part([0, -0.07, 0.105], [0.032, 0.007, 0.004], C.strain);
+
+  if (c.bob) {
+    const bounce = Math.abs(Math.sin(pose.sway)) * 0.016;
+    part([0, 0.12, -0.012], [0.112, 0.03, 0.12], c.hair);
+    part([0, 0.02 + bounce, -0.118], [0.118, 0.115, 0.026], c.hair);
+    part([0, -0.085 + bounce, -0.128], [0.122, 0.032, 0.034], c.hair);
+    part([0, 0.095, 0.106], [0.088, 0.026, 0.012], c.hair);
+    for (const side of [-1, 1]) {
+      part([side * 0.108, 0.075, -0.02], [0.016, 0.06, 0.1], c.hair);
+      part([side * 0.112, -0.035 + bounce, -0.05], [0.018, 0.085, 0.07], c.hair);
+    }
+    return;
+  }
+
+  if (!c.longHair) {
+    part([0, 0.118, -0.005], [0.102, 0.026, 0.112], c.hair);
+    part([0, 0.06, -0.102], [0.1, 0.06, 0.014], c.hair);
+    part([0.025, 0.112, 0.1], [0.07, 0.022, 0.018], c.hair);
+    for (const side of [-1, 1]) {
+      part([side * 0.1, 0.07, -0.03], [0.01, 0.045, 0.075], c.hair);
+      part([side * 0.102, -0.01, 0], [0.014, 0.028, 0.02], skin);
+    }
+    return;
+  }
+
+  part([0, 0.118, -0.01], [0.112, 0.03, 0.122], c.hair);
+  part([0, 0.02, -0.11], [0.11, 0.11, 0.022], c.hair);
+  for (const side of [-1, 1]) {
+    if (c.tied) part([side * 0.1, 0.065, -0.03], [0.012, 0.055, 0.085], c.hair);
+    else part([side * 0.106, 0.02, -0.025], [0.016, 0.11, 0.09], c.hair);
+    part([side * 0.075, 0.098, 0.105], [0.036, 0.028, 0.014], c.hair);
+  }
+  const sway = Math.sin(pose.sway) * 0.03 + Math.sin(time * 1.7) * 0.006;
+  const strand = (root, mid, tip, hangMid, hangTip, width, color) => {
+    const start = toWorld(head, mul(root, s));
+    const flutter = Math.sin(time * 14 + root[0] * 40) * 0.035;
+    const gust = (back, lift) => add(mul(forward, -back * wind), [0, (lift + flutter) * wind, 0]);
+    const middle = add(mixVec(toWorld(head, mul(mid, s)), add(head.o, hangMid), lying), gust(0.08, 0.05));
+    const end = add(mixVec(toWorld(head, mul(add(tip, [sway, 0, 0]), s)), add(head.o, hangTip), lying), gust(0.26, 0.2));
+    limb(start, middle, width, 0.022, color, body.z, 0.012);
+    limb(middle, end, width * 0.92, 0.018, color, body.z, 0.006);
+  };
+  if (c.tied) {
+    part([0, 0.05, -0.145], [0.04, 0.04, 0.03], c.hair);
+    part([0, 0.045, -0.182], [0.032, 0.032, 0.012], C.red);
+    strand([0, 0.045, -0.19], [0, -0.09, -0.235], [0, -0.3, -0.2], [0, 0, 0], [0, 0, 0], 0.042, c.hair);
+    return;
+  }
+  [-0.085, -0.03, 0.03, 0.085].forEach((x, i) => {
+    strand([x, 0, -0.112], [x * 1.12, -0.16, -0.128], [x * 1.3, -0.35 + (i % 2) * 0.025, -0.14],
+      [x * 1.3, -0.06, -0.175], [x * 1.5 + sway, -0.3 + (i % 2) * 0.03, -0.195], 0.033, i % 2 ? c.hairDark : c.hair);
+  });
+  for (const side of [-1, 1]) {
+    strand([side * 0.108, -0.02, 0], [side * 0.122, -0.17, 0.09], [side * 0.118, -0.34, 0.13],
+      [side * 0.18, -0.06, -0.03], [side * 0.195, -0.31, -0.05], 0.03, c.hair);
+  }
+}
+
+function drawBar(bar, load, time) {
+  const bend = load * (0.022 + Math.sin(time * 11) * 0.003);
+  const center = [0, bar.y, bar.z];
+  const gauge = 0.016;
+  limb([-0.62, bar.y, bar.z], [0.62, bar.y, bar.z], gauge, gauge, C.light);
+  for (const side of [-1, 1]) {
+    const y = center[1] - bend;
+    limb([side * 0.6, bar.y, bar.z], [side * 0.72, y, bar.z], gauge, gauge, C.light, [0, 0, 1], 0.01);
+    box(WORLD, [side * 0.92, y, bar.z], [0.2, 0.025, 0.025], C.steel);
+    disc(side * 0.725, y, bar.z, 0.04, 0.012, C.light);
+    disc(side * 0.765, y, bar.z, 0.225, 0.024, C.red);
+    disc(side * 0.822, y, bar.z, 0.225, 0.024, C.red);
+    disc(side * 0.868, y, bar.z, 0.16, 0.016, C.green);
+    disc(side * 0.905, y, bar.z, 0.045, 0.015, C.yellow);
+    disc(side * 0.767, y, bar.z, 0.08, 0.026, C.white);
+  }
+}
+
+function drawBench() {
+  box(WORLD, [0, 0.39, -0.07], [0.15, 0.04, 0.57], C.black);
+  box(WORLD, [0, 0.335, -0.07], [0.12, 0.015, 0.54], C.red);
+  box(WORLD, [0, 0.29, -0.05], [0.035, 0.03, 0.5], C.yellow);
+  for (const z of [-0.5, 0.36]) {
+    box(WORLD, [0, 0.16, z], [0.035, 0.13, 0.035], C.yellow);
+    box(WORLD, [0, 0.03, z], [0.2, 0.03, 0.035], C.yellow);
+  }
+  for (const side of [-1, 1]) {
+    box(WORLD, [side * 0.6, 0.6, -0.53], [0.035, 0.6, 0.035], C.yellow);
+    box(WORLD, [side * 0.6, 0.03, -0.45], [0.045, 0.03, 0.32], C.yellow);
+    box(WORLD, [side * 0.6, RACK.y - 0.03, -0.45], [0.028, 0.014, 0.06], C.light);
+    box(WORLD, [side * 0.6, RACK.y + 0.005, -0.386], [0.028, 0.035, 0.01], C.light);
+  }
+  box(WORLD, [0, 0.09, -0.66], [0.6, 0.03, 0.03], C.yellow);
+}
+
+function glyphRuns(text, visit) {
+  [...text].forEach((char, position) => {
+    const glyph = FONT[char];
+    for (let row = 0; row < 7; row++) {
+      const bits = parseInt(glyph.slice(row * 2, row * 2 + 2), 16);
+      for (let col = 0; col < 5; col++) {
+        if (!(bits >> (4 - col) & 1)) continue;
+        let length = 1;
+        while (col + length < 5 && bits >> (4 - col - length) & 1) length++;
+        visit(position * 6 + col, row, length);
+        col += length - 1;
+      }
+    }
+  });
+}
+
+function buildRoom() {
+  target = [];
+  for (let x = -5; x < 5; x++) {
+    for (let z = -3; z < 5; z++) {
+      box(WORLD, [x + 0.5, -0.05, z + 0.5], [0.5, 0.05, 0.5], (x + z) & 1 ? C.dark : rgb('3f4a6b'), false);
+    }
+  }
+  box(WORLD, [0, 1.6, -3.1], [5, 1.6, 0.1], C.wall, false);
+  box(WORLD, [0, 0.12, -2.98], [5, 0.12, 0.03], C.black, false);
+  box(WORLD, [0, 1.12, -2.99], [5, 0.04, 0.02], C.yellow, false);
+  const sign = 'КАЧАЛКА';
+  const pixel = 0.05;
+  const signX = -0.65;
+  const left = signX - (sign.length * 6 - 1) * pixel / 2;
+  box(WORLD, [signX, 1.85, -2.98], [signX - left + 0.14, 0.29, 0.02], C.black, false);
+  glyphRuns(sign, (x, y, length) => {
+    box(WORLD, [left + (x + length / 2) * pixel, 1.85 + (3 - y) * pixel, -2.94], [length * pixel / 2, pixel / 2, 0.03], C.yellow, false);
+  });
+  for (const y of [0.35, 0.75]) {
+    box(WORLD, [-2.6, y, -2.6], [1.1, 0.03, 0.18], C.steel);
+    for (let i = 0; i < 5; i++) {
+      const x = -3.45 + i * 0.42;
+      box(WORLD, [x, y + 0.11, -2.6], [0.018, 0.018, 0.14], C.light);
+      for (const z of [-2.72, -2.48]) box(WORLD, [x, y + 0.11, z], [0.075, 0.075, 0.05], C.black);
+    }
+  }
+  for (const x of [-3.66, -1.54]) box(WORLD, [x, 0.42, -2.6], [0.04, 0.42, 0.18], C.black);
+  [[2, 0.225, C.red], [2.12, 0.225, C.blue], [2.24, 0.2, C.yellow], [2.36, 0.16, C.green]].forEach(([x, radius, color]) => {
+    disc(x, radius, -2.6, radius, 0.035, color);
+  });
+  box(WORLD, [2.18, 0.03, -2.6], [0.35, 0.03, 0.2], C.black);
+  for (const [x, z, color] of [[3.1, -2.3, C.red], [3.5, -2.45, C.blue]]) {
+    box(WORLD, [x, 0.12, z], [0.12, 0.12, 0.12], color);
+    box(WORLD, [x, 0.32, z], [0.08, 0.02, 0.025], C.black);
+    for (const side of [-1, 1]) box(WORLD, [x + side * 0.07, 0.27, z], [0.02, 0.05, 0.025], C.black);
+  }
+  const room = target;
+  target = [];
+  box(WORLD, [-5.1, 1.6, 1], [0.1, 1.6, 4], C.wallDark, false);
+  box(WORLD, [5.1, 1.6, 1], [0.1, 1.6, 4], C.wallDark, false);
+  const walls = target;
+  target = [];
+  drawBench();
+  return { room: room.concat(target), walls };
+}
+
+function turnFrame(frame, center, angle) {
+  const c = Math.cos(angle);
+  const n = Math.sin(angle);
+  return {
+    x: frame.x,
+    y: add(mul(frame.y, c), mul(frame.z, n)),
+    z: sub(mul(frame.z, c), mul(frame.y, n)),
+    o: toWorld(frame, center)
+  };
+}
+
+function drawPuffs(origin, time, count, spread, size, color) {
+  for (let i = 0; i < count; i++) {
+    const phase = time * 1.8 + i / count;
+    const age = phase % 1;
+    const random = Math.sin(Math.floor(phase) * 12.9 + i * 78.2);
+    const half = size * (0.35 + age) * (1 - age * 0.5);
+    box(WORLD, add(origin, [random * spread * age, age * size * 3, age * 1.8]), [half, half, half], color, false);
+  }
+}
+
+function drawBike(z, travel, time) {
+  const f = { x: [-1, 0, 0], y: [0, 1, 0], z: [0, 0, -1], o: [2, 0.02 + Math.abs(Math.sin(time * 17)) * 0.012, z] };
+  const at = (x, y, forward) => toWorld(f, [x, y, forward]);
+  const tube = (a, b, radius, color) => limb(at(...a), at(...b), radius, radius, color, [1, 0, 0], 0.008);
+  const paint = C.green;
+  const rear = [0, 0.35, -0.5];
+  const front = [0, 0.35, 0.55];
+  const crank = [0, 0.29, -0.07];
+  const seat = [0, 0.8, -0.22];
+  const neck = [0, 0.86, 0.33];
+  const crown = [0, 0.73, 0.38];
+  for (const hub of [rear, front]) {
+    const wheel = turnFrame(f, hub, -travel / 0.35);
+    for (let i = 0; i < 12; i++) {
+      const rim = angle => toWorld(wheel, [0, Math.cos(angle) * 0.33, Math.sin(angle) * 0.33]);
+      limb(rim(i * Math.PI / 6), rim((i + 1) * Math.PI / 6), 0.026, 0.026, C.black, [1, 0, 0], 0.008);
+    }
+    for (const half of [[0.006, 0.31, 0.007], [0.006, 0.007, 0.31]]) box(wheel, [0, 0, 0], half, C.light);
+    box(wheel, [0, 0, 0], [0.045, 0.028, 0.028], C.steel);
+  }
+  tube(crank, seat, 0.02, paint);
+  tube(seat, neck, 0.02, paint);
+  tube(crank, crown, 0.025, paint);
+  tube(crown, neck, 0.026, paint);
+  for (const side of [-1, 1]) {
+    tube([side * 0.045, 0.29, -0.07], [side * 0.05, 0.35, -0.5], 0.011, paint);
+    tube([side * 0.03, 0.8, -0.22], [side * 0.05, 0.35, -0.5], 0.01, paint);
+    tube([side * 0.045, 0.73, 0.38], [side * 0.05, 0.35, 0.55], 0.014, C.black);
+    tube([side * 0.21, 0.95, 0.42], [side * 0.21, 0.95, 0.53], 0.015, C.black);
+    tube([side * 0.21, 0.95, 0.53], [side * 0.23, 0.8, 0.53], 0.015, C.black);
+    tube([side * 0.23, 0.8, 0.53], [side * 0.24, 0.78, 0.4], 0.015, C.black);
+  }
+  tube(seat, [0, 0.93, -0.26], 0.014, C.light);
+  tube(neck, [0, 0.95, 0.42], 0.016, C.black);
+  tube([-0.21, 0.95, 0.42], [0.21, 0.95, 0.42], 0.015, C.black);
+  box(f, [0, 0.94, -0.25], [0.06, 0.02, 0.13], C.black);
+  box(f, [0, 0.88, -0.46], [0.06, 0.065, 0.14], rgb('8f5a30'));
+  box(f, [0, 0.73, 0.06], [0.028, 0.06, 0.18], rgb('8f5a30'));
+  const spin = travel * 1.15;
+  const pedals = [-1, 1].map((side, i) => {
+    const angle = spin + i * Math.PI;
+    const p = [side * 0.12, 0.29 + Math.cos(angle) * 0.17, -0.07 + Math.sin(angle) * 0.17];
+    tube([side * 0.07, 0.29, -0.07], [side * 0.07, p[1], p[2]], 0.012, C.light);
+    box(f, p, [0.05, 0.012, 0.04], C.black);
+    return at(p[0], p[1] + 0.075, p[2] - 0.05);
+  });
+  disc(-0.055, 0.29, -0.07, 0.085, 0.006, C.steel, f);
+  drawPerson(lifters[0], {
+    p: at(0, 1.02, -0.24), yaw: Math.PI, lie: -0.48, grip: 0, strain: 0, sway: 0, wind: 1, lookAhead: true,
+    hands: [-1, 1].map(side => at(side * 0.21, 0.985, 0.48)), feet: pedals
+  }, time);
+  drawPuffs([2, 0.06, z + 0.6], time, 7, 0.4, 0.07, rgb('d9925f'));
+}
+
+function drawCar(z, travel, time, lift, boost) {
+  const base = { x: [-1, 0, 0], y: [0, 1, 0], z: [0, 0, -1], o: [-1.2, 0, z] };
+  const f = turnFrame(base, [0, Math.sin(lift) * 1.4 + Math.sin(time * 31) * 0.004, 0], lift ? -lift : 0);
+  f.y = add(mul(base.y, Math.cos(lift)), mul(base.z, -Math.sin(lift)));
+  f.z = add(mul(base.z, Math.cos(lift)), mul(base.y, Math.sin(lift)));
+  const part = (center, half, color, flat = false) => box(f, center, half, color, !flat, flat);
+  const tube = (a, b, w, d, color) => limb(toWorld(f, a), toWorld(f, b), w, d, color, f.z, 0.01);
+  const paint = C.blue;
+  part([0, 0.5, 0], [0.92, 0.2, 2.38], paint);
+  part([0, 0.29, 0], [0.86, 0.05, 2.2], C.black);
+  part([0, 0.75, 1.4], [0.88, 0.07, 0.96], paint);
+  part([0, 0.76, -1.85], [0.88, 0.08, 0.52], paint);
+  for (const side of [-1, 1]) {
+    part([side * 0.88, 0.77, -0.45], [0.04, 0.08, 0.95], paint);
+    part([side * 0.2, 0.825, 1.4], [0.1, 0.008, 0.965], C.white);
+    part([side * 0.2, 0.845, -1.85], [0.1, 0.008, 0.525], C.white);
+    part([side * 0.2, 1.355, -0.42], [0.1, 0.008, 0.55], C.white);
+    tube([side * 0.84, 0.8, 0.5], [side * 0.68, 1.32, 0.08], 0.03, 0.03, paint);
+    tube([side * 0.68, 1.31, -0.94], [side * 0.84, 0.82, -1.32], 0.04, 0.05, paint);
+    part([side * 0.7, 0.97, -2.26], [0.03, 0.1, 0.06], C.black);
+    part([side * 0.55, 0.57, -2.385], [0.28, 0.07, 0.02], C.red, true);
+    part([side * 0.6, 0.58, 2.385], [0.13, 0.08, 0.02], C.yellow, true);
+    part([side * 0.55, 0.27, -2.4], [0.075, 0.05, 0.1], C.light);
+    part([side * 0.55, 0.27, -2.505], [0.05, 0.03, 0.01], C.eye);
+    if (boost > 0) {
+      const flame = 0.14 + boost * 0.2 + Math.sin(time * 50 + side) * 0.05;
+      part([side * 0.55, 0.27, -2.5 - flame], [0.06, 0.045, flame], rgb('ff7a3c'), true);
+      part([side * 0.55, 0.27, -2.5 - flame * 0.6], [0.035, 0.03, flame * 0.6], rgb('ffd9b0'), true);
+    }
+    part([side * 0.36, 0.72, -0.62], [0.25, 0.3, 0.07], C.black);
+    disc(side * 0.24, 0.97, 1.3, 0.15, 0.07, C.light, f);
+    disc(side * 0.32, 0.97, 1.3, 0.085, 0.02, C.black, f);
+  }
+  part([0, 0.9, 1.3], [0.24, 0.08, 0.2], C.steel);
+  part([0, 1.33, -0.42], [0.7, 0.025, 0.54], paint);
+  part([0, 1.08, -2.28], [0.88, 0.025, 0.14], C.black);
+  part([0, 0.41, -2.39], [0.9, 0.05, 0.05], C.light);
+  part([0, 0.41, 2.39], [0.9, 0.05, 0.05], C.light);
+  part([0, 0.58, 2.385], [0.44, 0.09, 0.015], C.black);
+  part([0, 0.79, 0.36], [0.84, 0.07, 0.1], C.black);
+  part([0, 0.58, -2.39], [0.21, 0.09, 0.02], C.white);
+  glyphRuns('140', (x, y, length) => {
+    part([(8.5 - x - length / 2) * 0.02, 0.58 + (3 - y) * 0.02, -2.415], [length * 0.01, 0.01, 0.006], C.eye, true);
+  });
+  glyphRuns('ТУРБО', (x, y, length) => {
+    part([-0.925, 0.52 + (3 - y) * 0.036, (x + length / 2 - 14.5) * 0.036], [0.008, 0.018, length * 0.018], C.white, true);
+  });
+  for (const forward of [1.45, -1.42]) {
+    for (const side of [-1, 1]) {
+      disc(side * 0.86, 0.38, forward, 0.43, 0.066, C.eye, f);
+      const wheel = turnFrame(f, [side * 0.87, 0.36, forward], -travel / 0.36);
+      disc(0, 0, 0, 0.36, 0.09, C.black, wheel);
+      disc(side * 0.012, 0, 0, 0.22, 0.09, C.steel, wheel);
+      box(wheel, [side * 0.02, 0, 0], [0.092, 0.21, 0.04], C.white);
+      box(wheel, [side * 0.02, 0, 0], [0.092, 0.04, 0.21], C.white);
+    }
+  }
+  disc(0.36, 0.9, 0.12, 0.03, 0.17, C.black, f);
+  drawPerson(lifters[1], {
+    p: toWorld(f, [0.36, 0.42, -0.36]), yaw: Math.PI, lie: 0.1, grip: 0, strain: 0, sway: 0,
+    hands: [-1, 1].map(side => toWorld(f, [0.36 + side * 0.15, 0.92, 0.06])),
+    feet: [-1, 1].map(side => toWorld(f, [0.36 + side * 0.1, 0.36, 0.4]))
+  }, time);
+  drawPerson(watcher, {
+    p: toWorld(f, [-0.38, 0.38, -0.36]), yaw: Math.PI, lie: 0.16, grip: 0, strain: 0, wind: 0.35, lookAhead: true,
+    hands: [toWorld(f, [-0.9, 0.9, -0.12]), toWorld(f, [-0.26, 0.6, -0.02])],
+    feet: [-1, 1].map(side => toWorld(f, [-0.38 + side * 0.1, 0.36, 0.45])),
+    ...chatterMotion(time)
+  }, time);
+  for (const side of [-1, 1]) {
+    drawPuffs([-1.2 + side * 0.6, 0.2, z + 2.6], time + side * 0.2, 6, 0.6, lift > 0.01 ? 0.3 : 0.09, C.light);
+  }
+}
+
+function buildSky() {
+  target = [];
+  const stops = ['ffb04a', 'ff7a3c', 'e04040', 'a8487c', '6a3070', '3a1f4d', '29304a'].map(rgb);
+  for (let i = 0; i < 24; i++) {
+    const position = Math.min(5.999, i / 23 * 8);
+    const color = mixVec(stops[Math.floor(position)], stops[Math.floor(position) + 1], position % 1);
+    const y = i * 5 - 2.5;
+    box(WORLD, [0, y, -160], [200, 2.5, 1], color, false, true);
+    for (const side of [-1, 1]) box(WORLD, [side * 190, y, -40], [1, 2.5, 125], color, false, true);
+  }
+  for (let y = -20; y < 22; y += 2) {
+    if (y < 4 && (y + 20) % 6 === 0) continue;
+    const half = Math.sqrt(22 * 22 - (y + 1) ** 2);
+    box(WORLD, [0, 17 + y, -157], [half, 1, 0.5], mixVec(rgb('ffb04a'), rgb('fbe38e'), (y + 20) / 42), false, true);
+  }
+  for (let i = 0; i < 40; i++) {
+    const x = -195 + i * 10;
+    const height = 5 + Math.abs(Math.sin(i * 1.7) * 9 + Math.sin(i * 0.6) * 7) * clamp((Math.abs(x) - 18) / 40, 0, 1);
+    box(WORLD, [x, height / 2 - 1, -152], [5, height / 2 + 1, 1], rgb('3a1f4d'), false, true);
+    for (const side of [-1, 1]) {
+      const z = -155 + i * 6;
+      box(WORLD, [side * 180, height / 2 + 2, z], [1, height / 2 + 4, 3], rgb('3a1f4d'), false, true);
+    }
+  }
+  box(WORLD, [0, -0.2, -50], [190, 0.12, 110], rgb('6b3e22'), false);
+  box(WORLD, [-3.2, -0.1, -50], [4.2, 0.1, 110], C.dark, false);
+  box(WORLD, [2.2, -0.1, -50], [1.2, 0.1, 110], rgb('d9925f'), false);
+  for (const x of [-7.2, 0.8]) box(WORLD, [x, -0.09, -50], [0.07, 0.1, 110], C.white, false);
+  return target;
+}
+
+function drawRoadside(scroll) {
+  const place = (z, length) => ((z + scroll) % length) - length + 14;
+  for (let i = 0; i < 24; i++) box(WORLD, [-3.2, 0.005, place(i * 6, 144)], [0.08, 0.006, 1.5], C.yellow, false);
+  for (let i = 0; i < 90; i++) {
+    const random = Math.abs(Math.sin(i * 91.7) * 43.7) % 1;
+    const size = 0.02 + (i % 4) * 0.008;
+    box(WORLD, [1.1 + random * 2.2, size, place(i * 0.8, 72)], [size * 1.4, size, size], i % 3 ? rgb('8f5a30') : C.white, false);
+  }
+  for (let i = 0; i < 44; i++) {
+    const random = Math.abs(Math.sin(i * 37.3) * 91.3) % 1;
+    const x = i % 2 ? 4 + random * 22 : -9 - random * 30;
+    const size = 0.15 + random * 0.25;
+    const z = place(i * 3.2, 140.8);
+    box(WORLD, [x, size - 0.1, z], [size * 1.5, size, size], C.green);
+    box(WORLD, [x + size, size * 0.7 - 0.1, z + size], [size, size * 0.7, size], rgb('14532d'));
+  }
+  for (let i = 0; i < 8; i++) {
+    const z = place(i * 18, 144);
+    box(WORLD, [-9.5, 2.9, z], [0.1, 3, 0.1], rgb('4a2a1a'));
+    box(WORLD, [-9.5, 5.3, z], [0.9, 0.08, 0.08], rgb('4a2a1a'));
+  }
+}
+
+function drawFinale(t) {
+  const u = Math.max(0, t - CUT);
+  const wide = u > 0;
+  const catchUp = ease(clamp(t / 3.4, 0, 1));
+  const bikeZ = wide ? 1 - 1.6 * u - 0.36 * u * u : 0.9;
+  const carZ = wide ? -0.5 - 0.8 * u - 1.2 * u * u : mix(16, -3.7, catchUp);
+  const scroll = wide ? 60 + u * 3 : t * 9;
+  const lift = wide ? 0.13 * Math.sin(Math.PI * clamp(u / 1.8, 0, 1)) : 0;
+  const boost = wide ? clamp(2.4 - u, 0, 1) : Math.max(clamp(1.8 - t, 0, 1), clamp(1 - Math.abs(t - 3.6) * 5, 0, 1));
+  const aspect = sceneCanvas.width / sceneCanvas.height;
+  if (wide) {
+    setCamera([0.7, 2, 9.5], [0, 2.6, -30], 0.36, 220);
+  } else {
+    const back = Math.max(1, 1.25 / aspect);
+    setCamera([2 + 5.6 * back, 1.7, 0.4 + 3.9 * back], [0.2, 0.85, -0.5], 0.36, 400);
+  }
+  target = [];
+  drawRoadside(scroll);
+  drawBike(bikeZ, scroll - bikeZ, t);
+  const runnerZ = bikeZ + (wide ? 0.25 : 1.75);
+  drawPerson(runner, runPose(runner, 2.95, runnerZ, t), t);
+  drawPuffs([2.95, 0.05, runnerZ + 0.4], t + 0.5, 4, 0.3, 0.045, rgb('d9925f'));
+  drawCar(carZ, scroll - carZ, t, lift, boost);
+  render(sky.concat(target), [0, -1.5], [1, 0.9, 0.86]);
+  const line = chatterAt(t);
+  occupied = [];
+  if (line && t > 2.5 && t < CUT) bubble(line.phrase, [-0.82, 1.6, carZ + 0.4]);
+}
+
+let sky = [];
+const camera = { drag: 0, pitch: 0.36, eye: [0, 0, 0], view: null };
+
+function setCamera(eye, look, halfAngle, far) {
+  const aspect = sceneCanvas.width / sceneCanvas.height;
+  const z = norm(sub(eye, look));
+  const x = norm(cross([0, 1, 0], z));
+  const y = cross(z, x);
+  const fy = 1 / Math.tan(halfAngle);
+  const fx = fy / aspect;
+  const near = 0.5;
+  const a = (far + near) / (near - far);
+  const b = 2 * far * near / (near - far);
+  const tz = -dot(z, eye);
+  camera.eye = eye;
+  camera.view = new Float32Array([
+    x[0] * fx, y[0] * fy, z[0] * a, -z[0],
+    x[1] * fx, y[1] * fy, z[1] * a, -z[1],
+    x[2] * fx, y[2] * fy, z[2] * a, -z[2],
+    -dot(x, eye) * fx, -dot(y, eye) * fy, tz * a + b, -tz
+  ]);
+}
+
+function updateCamera(time) {
+  const aspect = sceneCanvas.width / sceneCanvas.height;
+  const swing = calmMotion ? 0 : Math.sin(time * 0.16) * 0.45;
+  const yaw = clamp(0.2 + swing + camera.drag, -1.3, 1.3);
+  const distance = Math.max(4.6, 2.35 / (Math.tan(0.36) * aspect) + 0.8);
+  const look = [0, 0.85, -0.05];
+  const direction = [Math.sin(yaw) * Math.cos(camera.pitch), Math.sin(camera.pitch), Math.cos(yaw) * Math.cos(camera.pitch)];
+  setCamera(add(look, mul(direction, distance)), look, 0.36, 40);
+}
+
+function project(p) {
+  const m = camera.view;
+  const at = i => m[i] * p[0] + m[i + 4] * p[1] + m[i + 8] * p[2] + m[i + 12];
+  const w = at(3);
+  return [(at(0) / w + 1) / 2 * hudCanvas.width, (1 - at(1) / w) / 2 * hudCanvas.height];
+}
+
+function render(items, sun, tint) {
+  gl.viewport(0, 0, sceneCanvas.width, sceneCanvas.height);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.uniformMatrix4fv(uniforms.uView, false, camera.view);
+  gl.uniform2fv(uniforms.uSun, sun);
+  gl.uniform3fv(uniforms.uTint, tint);
+  for (const shadow of [0, 1]) {
+    gl.uniform1f(uniforms.uShadow, shadow);
+    for (const item of items) {
+      if (shadow && !item.shadow) continue;
+      gl.uniformMatrix4fv(uniforms.uModel, false, item.m);
+      gl.uniform3fv(uniforms.uColor, item.color);
+      gl.uniform1f(uniforms.uFlat, item.flat ? 1 : 0);
+      gl.drawArrays(gl.TRIANGLES, 0, 36);
+    }
+  }
+}
+
+function text(context, value, x, y, color, size = 1) {
+  context.fillStyle = color;
+  glyphRuns(value, (px, py, length) => context.fillRect(x + px * size, y + py * size, length * size, size));
+}
+
+const textWidth = (value, size = 1) => (value.length * 6 - 1) * size;
+
+function panel(value, x, y, color, size = 1) {
+  const pad = 4;
+  hud.fillStyle = '#0b0d1a';
+  hud.fillRect(x, y, textWidth(value, size) + pad * 2, 7 * size + pad * 2);
+  text(hud, value, x + pad, y + pad, color, size);
+}
+
+let occupied = [];
+
+function bubble(phrase, point, beside = false) {
+  const lines = phrase.split('\n');
+  const [x, y] = project(point);
+  const width = Math.max(...lines.map(line => textWidth(line))) + 8;
+  const height = lines.length * 9 + 6;
+  const place = value => Math.round(clamp(value, 4, hudCanvas.width - width - 4));
+  const top = Math.round(Math.max(30, beside ? y - height / 2 : y - height));
+  const free = left => occupied.every(([l, t, r, b]) => left > r + 2 || left + width < l - 2 || top > b + 4 || top + height < t - 4);
+  const middle = place(x - width / 2);
+  const gap = 15;
+  const sides = [x + gap, x - gap - width].filter(value => value >= 4 && value + width <= hudCanvas.width - 4).map(Math.round);
+  const left = beside ? sides.find(free) ?? sides[0] : [middle, ...occupied.flatMap(([l, , r]) => [place(l - width - 3), place(r + 3)])]
+    .filter(free).sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle))[0];
+  if (left === undefined) return;
+  occupied.push([left, top, left + width, top + height]);
+  hud.fillStyle = '#e6edf5';
+  hud.fillRect(left, top, width, height);
+  if (beside) hud.fillRect(left > x ? left - 3 : left + width, top + Math.round(height / 2), 3, 3);
+  else hud.fillRect(Math.round(clamp(x, left + 4, left + width - 6)), top + height, 3, 3);
+  lines.forEach((line, i) => text(hud, line, left + 4, top + 4 + i * 9, '#a3202e'));
+}
+
+function drawHud(state, line) {
+  const { width, height } = hudCanvas;
+  occupied = state.pinned ? [[6, 32, 110, 54]] : [];
+  panel('140 КГ', 6, 6, '#f5c518', 2);
+  const reps = `ПОВТОР ${state.reps}/${REP_TIMES.length}`;
+  panel(reps, width - textWidth(reps) - 14, height - 21, state.reps === REP_TIMES.length ? '#f5c518' : '#e6edf5');
+  if (state.pushing) {
+    const friend = lifters[1 - state.active];
+    bubble('ДАВАЙ!', [friend.home[0], 2.12 * friend.s, friend.home[1]]);
+  }
+  if (state.pinned) {
+    panel('ПРИЖАЛО!', 6, 32, '#e04040', 2);
+    if (state.shout) bubble('ПОМОГИ!', [0.1, 1, -0.5]);
+  }
+  if (line) bubble(line.phrase, [watcher.home[0], 1.74, watcher.home[1]], true);
+}
+
+function drawEnding(t) {
+  if (t < 12) return;
+  const size = 4;
+  const word = 'КОНЕЦ';
+  const x = Math.round((hudCanvas.width - textWidth(word, size)) / 2);
+  const y = Math.round(hudCanvas.height * 0.06);
+  text(hud, word, x + 2, y + 2, '#0b0d1a', size);
+  text(hud, word, x, y, '#fbe38e', size);
+}
+
+function drawFade(amount) {
+  if (amount <= 0) return;
+  hud.fillStyle = '#0b0d1a';
+  for (let y = 0; y < hudCanvas.height; y += 8) {
+    for (let x = 0; x < hudCanvas.width; x += 8) {
+      if (Math.abs(Math.sin(x * 12.99 + y * 78.23) * 43758.5) % 1 < amount) hud.fillRect(x, y, 8, 8);
+    }
+  }
+}
+
+let audio = null;
+let soundOn = false;
+
+function beep(frequency, duration, type = 'square', slide = 1, volume = 0.05) {
+  if (!soundOn) return;
+  const now = audio.currentTime;
+  const oscillator = audio.createOscillator();
+  const gain = audio.createGain();
+  oscillator.type = type;
+  oscillator.frequency.setValueAtTime(frequency, now);
+  oscillator.frequency.exponentialRampToValueAtTime(frequency * slide, now + duration);
+  gain.gain.setValueAtTime(volume, now);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+  oscillator.connect(gain).connect(audio.destination);
+  oscillator.start(now);
+  oscillator.stop(now + duration);
+}
+
+function playEvents(previous, state) {
+  if (!previous || previous.active !== state.active) return;
+  if (state.reps > previous.reps) {
+    beep(520 + state.reps * 70, 0.12);
+    if (state.reps === REP_TIMES.length) setTimeout(() => beep(1050, 0.35), 130);
+  }
+  if (state.touched && !previous.touched) beep(130, 0.3, 'triangle', 1.8, 0.12);
+  if (state.pinned && !previous.pinned) beep(420, 0.9, 'square', 0.2);
+  if (!previous.load !== !state.load) {
+    beep(310, 0.16, 'square', 0.6);
+    beep(1370, 0.09, 'square', 0.9, 0.03);
+  }
+}
+
+function playChatter(line) {
+  if (line.phrase === 'ЦЫК!') {
+    beep(3400, 0.035, 'square', 0.35, 0.06);
+    return;
+  }
+  [0, 230, 460].forEach(delay => setTimeout(() => beep(210, 0.19, 'square', 1.5, 0.04), delay));
+  [180, 220, 200, 160].forEach((note, i) => setTimeout(() => beep(note, 0.1, 'square', 0.9, 0.04), 900 + i * 140));
+}
+
+const FINALE_SOUNDS = [
+  [0.3, () => beep(60, 3, 'sawtooth', 2.6, 0.07)],
+  [0.9, () => beep(700, 2.4, 'sine', 3.4, 0.03)],
+  [3.5, () => beep(2600, 0.5, 'sawtooth', 0.15, 0.03)],
+  [3.8, () => beep(90, 2.1, 'sawtooth', 1.2, 0.05)],
+  [CUT, () => beep(65, 2.2, 'sawtooth', 3.2, 0.08)],
+  [CUT + 0.3, () => beep(800, 1.9, 'sine', 3.6, 0.03)],
+  [CUT + 2.3, () => beep(2800, 0.5, 'sawtooth', 0.15, 0.03)],
+  [CUT + 2.5, () => beep(120, 3, 'sawtooth', 1.7, 0.04)],
+  ...[523, 659, 784, 1047].map((note, i) => [12 + i * 0.18, () => beep(note, i === 3 ? 0.8 : 0.17)])
+];
+
+function paintSoundButton() {
+  const context = soundButton.firstElementChild.getContext('2d');
+  context.clearRect(0, 0, 23, 7);
+  text(context, 'ЗВУК', 0, 0, soundOn ? '#f5c518' : '#6b7a99');
+}
+
+function resize() {
+  const scale = Math.max(1, Math.floor(Math.min(innerWidth, innerHeight) / 190));
+  for (const canvas of [sceneCanvas, hudCanvas]) {
+    canvas.width = Math.ceil(innerWidth / scale);
+    canvas.height = Math.ceil(innerHeight / scale);
+    canvas.style.width = `${canvas.width * scale}px`;
+    canvas.style.height = `${canvas.height * scale}px`;
+  }
+}
+
+function start() {
+  initGL();
+  resize();
+  paintSoundButton();
+  addEventListener('resize', resize);
+
+  sceneCanvas.addEventListener('pointerdown', event => sceneCanvas.setPointerCapture(event.pointerId));
+  sceneCanvas.addEventListener('pointermove', event => {
+    if (!event.buttons) return;
+    camera.drag = clamp(camera.drag - event.movementX * 0.006, -1.6, 1.6);
+    camera.pitch = clamp(camera.pitch + event.movementY * 0.004, 0.08, 1.1);
+  });
+  soundButton.addEventListener('click', () => {
+    audio ??= new AudioContext();
+    audio.resume();
+    soundOn = !soundOn;
+    soundButton.setAttribute('aria-pressed', soundOn);
+    paintSoundButton();
+  });
+
+  const { room, walls } = buildRoom();
+  sky = buildSky();
+  let show = createShow();
+  let showStart = 0;
+  let finaleTime = 0;
+  let spoken = null;
+  let clock = 0;
+  let last = performance.now();
+  let previous = null;
+  let cheer = 0;
+
+  function frame(now) {
+    const delta = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    clock += delta;
+    if (clock - showStart >= show.duration) {
+      showStart += show.duration;
+      show = createShow();
+      previous = null;
+    }
+    const time = clock - showStart;
+    hud.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
+    if (time < show.gym) {
+      const state = stateAt(show, time);
+      cheer = clamp(cheer + (state.pushing ? delta : -delta) * 3, 0, 1);
+      updateCamera(clock);
+      target = [];
+      lifters.forEach((lifter, i) => {
+        const waiting = () => state.helper || idlePose(lifter, clock, ease(cheer));
+        drawPerson(lifter, i === state.active ? state.pose : waiting(), clock);
+      });
+      const line = chatterAt(time);
+      drawPerson(watcher, watcherPose(time), clock);
+      drawBar(state.bar, state.load, clock);
+      const visibleWalls = walls.filter((wall, i) => i ? camera.eye[0] < 4.9 : camera.eye[0] > -4.9);
+      render(room.concat(visibleWalls, target), [0.3, 0.22], [1, 1, 1]);
+      drawHud(state, line);
+      if (line && line !== spoken) playChatter(line);
+      spoken = line;
+      playEvents(previous, state);
+      previous = state;
+      finaleTime = 0;
+      drawFade(Math.max(1 - time * 2, (time - show.gym + 0.5) * 2));
+    } else {
+      const t = time - show.gym;
+      drawFinale(t);
+      drawEnding(t);
+      const line = t > 2 && t < CUT ? chatterAt(t) : null;
+      if (line && line !== spoken) playChatter(line);
+      spoken = line;
+      for (const [at, play] of FINALE_SOUNDS) if (at > finaleTime && at <= t) play();
+      finaleTime = t;
+      drawFade(Math.max(1 - t * 2, (t - FINALE + 0.8) * 1.4));
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+
+if (gl) start();
+else document.getElementById('error').style.display = 'grid';
+</script>
+</body>
+</html>
